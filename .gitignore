@@ -1,0 +1,15 @@
+# dependencies and builds
+node_modules/
+venv/
+.venv/
+frontend/dist/
+__pycache__/
+*.pyc
+# local data and secrets
+backend/db.sqlite3*
+.env
+**/.env
+backend/lender_drop/
+# working files
+*.pptx
+submission/

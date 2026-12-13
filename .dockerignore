@@ -1,0 +1,12 @@
+**/node_modules
+**/venv
+**/__pycache__
+**/*.pyc
+backend/db.sqlite3*
+backend/.env
+**/.env
+frontend/dist
+*.pptx
+*.md
+!frontend/**/*.md
+backend/lender_drop
