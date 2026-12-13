@@ -223,6 +223,21 @@ class CallTools:
                                               status="approved").first()
             if approval is None:
                 return {"ok": False, "error": "No supervisor approval with that id on this call."}
+            req = approval.requested or {}
+            if approval.account_id and approval.account_id != a.pk:
+                return {"ok": False, "error": "That approval is for a different account."}
+            if req.get("used"):
+                return {"ok": False, "error": "That approval has already been used."}
+            # The plan may not be more generous than what the supervisor approved.
+            if req.get("instalments") and int(instalments) > int(req["instalments"]):
+                return {"ok": False, "error": f"Approved for at most {req['instalments']} "
+                        "instalments."}
+            if req.get("first_payment") and Decimal(str(first_payment)) < \
+                    Decimal(str(req["first_payment"])):
+                return {"ok": False, "error": f"Approved first payment is at least "
+                        f"{req['first_payment']}."}
+            if waive_late_fee and req.get("waive_late_fee") is False:
+                return {"ok": False, "error": "The approval does not include a fee waiver."}
         verdict = check_offer(a, int(instalments), first_payment, bool(waive_late_fee),
                               bool(hardship))
         if not verdict["allowed"] and approval is None:
@@ -255,6 +270,9 @@ class CallTools:
             a.save(update_fields=["status", "late_fee"])
             Promise.objects.create(account=a, call_id=self.call_id,
                                    amount=Decimal(str(first_payment)), promised_date=start)
+            if approval is not None:
+                approval.requested = {**(approval.requested or {}), "used": True}
+                approval.save(update_fields=["requested"])
         reminder = _schedule_follow_up(self.call, a, start - timedelta(days=1), "plan_instalment",
                                        f"Reminder before the first plan payment of "
                                        f"{_num(Decimal(str(first_payment)))} on {start}.")

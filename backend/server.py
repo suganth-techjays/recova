@@ -13,7 +13,9 @@ Run:  venv/bin/python -m uvicorn server:app --host 0.0.0.0 --port 8000
 import asyncio
 import base64
 import contextlib
+import html as html_lib
 import json
+import re
 from datetime import timedelta
 import logging
 import os
@@ -98,7 +100,7 @@ def twilio_signature_ok(request: Request, form):
     token = os.environ.get("TWILIO_AUTH_TOKEN")
     base = dialer.public_url()
     if not token or not base:
-        return True
+        return False  # fail closed: Twilio is not configured
     from twilio.request_validator import RequestValidator
     url = base + request.url.path + (f"?{request.url.query}" if request.url.query else "")
     # Pass the form itself (it has getlist) so repeated parameters are signed correctly.
@@ -165,6 +167,12 @@ class TwilioTransport(Transport):
             await self.ws.close()
 
 
+def stream_allowed(call_id, call_sid):
+    return bool(call_sid) and Call.objects.filter(
+        pk=call_id, channel="phone", provider_sid=call_sid,
+        status__in=["queued", "ringing"]).exists()
+
+
 @api.websocket("/twilio/stream")
 async def twilio_stream(ws: WebSocket):
     await ws.accept()
@@ -175,9 +183,16 @@ async def twilio_stream(ws: WebSocket):
             msg = json.loads(await ws.receive_text())
             event = msg.get("event")
             if event == "start":
-                transport.stream_sid = msg["start"]["streamSid"]
-                transport.call_id = int(msg["start"]["customParameters"]["call_id"])
-                session = CallSession(transport.call_id, transport)
+                start = msg["start"]
+                call_id = int(start.get("customParameters", {}).get("call_id", 0))
+                # Only a stream for a phone call we dialled, naming the SID Twilio gave us.
+                if not await sync_to_async(stream_allowed)(call_id, start.get("callSid", "")):
+                    log.warning("rejected media stream for call %s", call_id)
+                    await ws.close(code=4403)
+                    return
+                transport.stream_sid = start["streamSid"]
+                transport.call_id = call_id
+                session = CallSession(call_id, transport)
                 session.start()
             elif event == "media" and session:
                 session.push_audio(transport.codec.to_gemini(
@@ -301,14 +316,18 @@ async def healthz():
     return {"ok": True}
 
 
+_SAFE_NEXT = re.compile(r"^/[A-Za-z0-9/_\-]*$")
+
+
 def _next(value):
-    return value if value and value.startswith("/") and not value.startswith("//") else "/"
+    """Only same-site paths like /m or /studio/12; anything else goes to the console."""
+    return value if value and _SAFE_NEXT.match(value) and not value.startswith("//") else "/"
 
 
 @api.get("/login")
 async def login_page(next: str = "/"):
-    html = LOGIN_HTML.replace("__ERR__", f'<input type="hidden" name="next" value="{_next(next)}">')
-    return Response(html, media_type="text/html")
+    hidden = f'<input type="hidden" name="next" value="{html_lib.escape(_next(next), quote=True)}">'
+    return Response(LOGIN_HTML.replace("__ERR__", hidden), media_type="text/html")
 
 
 @api.post("/login")

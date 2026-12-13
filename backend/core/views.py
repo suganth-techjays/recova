@@ -323,7 +323,7 @@ def start_call(request):
         pending.status, pending.skip_reason = "cancelled", f"Superseded by call #{call.pk}"
         pending.save(update_fields=["status", "skip_reason"])
     if channel == "phone":
-        call = dial(call, enforce_rules=request.data.get("enforce_rules", True))
+        call = dial(call)  # contact rules always apply; the client cannot switch them off
         if call.status in ("skipped", "failed"):
             return Response({"detail": call.skip_reason,
                              "call": CallSummarySerializer(call).data}, status=400)
@@ -619,6 +619,8 @@ def insights(request):
 def demo_reset(request):
     """Restore the demo portfolio so a scripted call can be rehearsed again."""
     from django.core.management import call_command
+    if os.environ.get("RECOVA_DEMO_MODE", "1") != "1":
+        return bad("Demo reset is disabled outside demo mode.", 403)
     from .models import Call as _Call
     if _Call.objects.filter(status__in=_Call.ACTIVE).exists():
         return bad("A call is in progress. Hang up first.")
